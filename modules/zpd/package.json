@@ -1,0 +1,12 @@
+{
+  "name": "@aihot/zpd",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./module.ts",
+    "./server": "./server.ts",
+    "./web": "./web.tsx",
+    "./types": "./types.ts"
+  }
+}
