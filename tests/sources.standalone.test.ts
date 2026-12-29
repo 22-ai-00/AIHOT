@@ -96,6 +96,25 @@ const pages: Record<string, () => string> = {
       `<content:encoded><![CDATA[<p>${"The note follows the last run of the week. ".repeat(40)}</p>` +
       `<p>The post <a href="https://example.org/trailer/16">Noted</a> appeared first on <a href="https://example.org/">Example Blog</a>.</p> Editor's note: figures updated Monday.]]></content:encoded></item></channel></rss>`;
   },
+  // A Discourse forum RSS feed whose <description> ends with live reply/participant counts and a "Read full topic" link.
+  "/discourse.xml": () =>
+    `<?xml version="1.0"?><rss version="2.0" xmlns:discourse="http://www.discourse.org/"><channel><title>Forum</title>` +
+    `<item><title>Introducing Voyager</title><link>https://forum.example.org/t/voyager/1</link><pubDate>Mon, 21 Dec 2026 15:39:40 +0000</pubDate>` +
+    `<description><![CDATA[<p>Voyager brings partners closer to the frontier.</p><p>Learn more and register your interest.</p>` +
+    `<p><small>44 posts - 38 participants</small></p><p><a href="https://forum.example.org/t/voyager/1">Read full topic</a></p>]]></description></item>` +
+    `<item><title>Single post topic</title><link>https://forum.example.org/t/single/2</link><pubDate>Mon, 21 Dec 2026 14:00:00 +0000</pubDate>` +
+    `<description><![CDATA[<p>Build a retro handheld game with Codex.</p>` +
+    `<p><small>1 post - 1 participant</small></p><p><a href="https://forum.example.org/t/single/2">Read full topic</a></p>]]></description></item>` +
+    `<item><title>Large comma thread</title><link>https://forum.example.org/t/large/3</link><pubDate>Mon, 21 Dec 2026 13:00:00 +0000</pubDate>` +
+    `<description><![CDATA[<p>The thread discussed 44 posts - 38 participants in the release notes.</p><p>Details follow below.</p>` +
+    `<p><small>1,234 posts - 567 participants</small></p><p><a href="https://forum.example.org/t/large/3">Read full topic</a></p>]]></description></item>` +
+    `<item><title>Stats without link</title><link>https://forum.example.org/t/nolink/4</link><pubDate>Mon, 21 Dec 2026 12:00:00 +0000</pubDate>` +
+    `<description><![CDATA[<p>API credits are now live for Pro users.</p><p><small>12 posts - 8 participants</small></p>]]></description></item>` +
+    `<item><title>Shared paragraph footer</title><link>https://forum.example.org/t/shared/5</link><pubDate>Mon, 21 Dec 2026 11:00:00 +0000</pubDate>` +
+    `<description><![CDATA[<p>Release note v2.0. 9 posts - 4 participants Read full topic</p>]]></description></item>` +
+    `<item><title>Only discourse footer</title><link>https://forum.example.org/t/only/6</link><pubDate>Mon, 21 Dec 2026 10:00:00 +0000</pubDate>` +
+    `<description><![CDATA[<p><small>3 posts - 2 participants</small></p><p><a href="https://forum.example.org/t/only/6">Read full topic</a></p>]]></description></item>` +
+    `</channel></rss>`,
   // A podcast whose feed summary is the whole episode note, in RSS and in Atom.
   "/notes.xml": () =>
     `<?xml version="1.0"?><rss version="2.0"><channel><title>Show</title><item><title>Episode 42</title><link>https://example.org/episodes/42</link>` +
@@ -326,6 +345,31 @@ test("a feed's closing notice is not the article: the excerpt and the body end w
   assert.ok(/chart\.png/.test(pictured!.bodyHtml!), "the picture beside the notice is kept");
   assert.ok(!/appeared first on/.test(pictured!.bodyText!), pictured!.bodyText!.slice(-80));
   assert.ok(/Noted appeared first on Example Blog ?\. Editor's note: figures updated Monday\.$/.test(noted!.bodyText!), noted!.bodyText!.slice(-120));
+});
+
+test("Discourse RSS footers (live post/participant counts and Read full topic) are stripped from excerpts and bodies without touching prose", async () => {
+  const read = async (summaryIsBody?: boolean) =>
+    (await fetchRss({ id: "test-discourse", config: { feedUrl: `${site}/discourse.xml`, ...(summaryIsBody ? { summaryIsBody } : {}) }, participation_mode: "editorial", cursor: null } as never, { force: true })).candidates;
+  const [voyager, single, large, noLink, shared, onlyFooter] = await read();
+  assert.equal(voyager!.excerpt, "Voyager brings partners closer to the frontier. Learn more and register your interest.");
+  assert.equal(single!.excerpt, "Build a retro handheld game with Codex.");
+  assert.equal(large!.excerpt, "The thread discussed 44 posts - 38 participants in the release notes. Details follow below.");
+  assert.equal(noLink!.excerpt, "API credits are now live for Pro users.");
+  assert.equal(shared!.excerpt, "Release note v2.0.");
+  assert.equal(onlyFooter!.excerpt, null);
+
+  // When a Discourse source declares summaryIsBody, both bodyHtml and bodyText drop standalone footer blocks.
+  const [voyagerBody, , largeBody, noLinkBody, sharedBody, onlyFooterBody] = await read(true);
+  assert.equal(voyagerBody!.bodyStatus, "ok");
+  assert.equal(voyagerBody!.bodyText, "Voyager brings partners closer to the frontier. Learn more and register your interest.");
+  assert.ok(!/participants|Read full topic/.test(voyagerBody!.bodyHtml!), voyagerBody!.bodyHtml!);
+  assert.ok(/44 posts - 38 participants in the release notes/.test(largeBody!.bodyText!), largeBody!.bodyText!);
+  assert.ok(!/1,234 posts/.test(largeBody!.bodyHtml!), largeBody!.bodyHtml!);
+  assert.equal(noLinkBody!.bodyText, "API credits are now live for Pro users.");
+  assert.ok(!/12 posts/.test(noLinkBody!.bodyHtml!), noLinkBody!.bodyHtml!);
+  assert.equal(sharedBody!.bodyText, "Release note v2.0.");
+  assert.ok(/Release note v2.0/.test(sharedBody!.bodyHtml!), "shared paragraph stays in html");
+  assert.deepEqual([onlyFooterBody!.bodyStatus, onlyFooterBody!.bodyText, onlyFooterBody!.excerpt], ["pending", null, null]);
 });
 
 test("a source that declares its feed summary the body keeps a short one, in RSS and Atom; a teaser is still a summary", async () => {

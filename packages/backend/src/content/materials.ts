@@ -192,12 +192,20 @@ function sameBarringLoss(a: string | null | undefined, b: string | null | undefi
   return x.length === y.length && x.every((c, i) => c === y[i] || c === LOST || y[i] === LOST);
 }
 
+const DISCOURSE_TRAILING_COUNTS = /\s*\b\d[\d,]*\s+posts?\s*[-–—]\s*\d[\d,]*\s+participants?(?:\s+Read full topic)?\s*$/i;
+
 /**
- * An excerpt with the numbers masked in the run of labelled counts that ends it (`Stars: 12976 Forks: 2545`):
- * a listing refreshes them on every load, so they say nothing about the material. Labels and other numbers
- * stay, a lone `Accuracy: 90.5` too: an excerpt can be the article's text, where a changed figure is a correction.
+ * An excerpt normalized to ignore trailing live counters that a listing refreshes on every load:
+ * - labelled count runs (`Stars: 12976 Forks: 2545`), where labels stay and numbers are masked;
+ * - Discourse topic footers (`44 posts - 38 participants` with optional `Read full topic`), which are stripped
+ *   so previously stored excerpts still match newly cleaned ones without raising a revision.
+ * Labels, prose numbers, and a lone `Accuracy: 90.5` stay: an excerpt can be the article's text, where a changed figure is a correction.
  */
-const maskTrailingCounts = (s: string | null | undefined) => s?.replace(/(?:\s*\p{L}+[:：]\s*\d[\d,]*){2,}\s*$/u, (run) => run.replace(/\d[\d,]*/g, "#"));
+export function maskTrailingCounts(s: string | null | undefined): string | undefined {
+  return s
+    ?.replace(DISCOURSE_TRAILING_COUNTS, "")
+    .replace(/(?:\s*\p{L}+[:：]\s*\d[\d,]*){2,}\s*$/u, (run) => run.replace(/\d[\d,]*/g, "#"));
+}
 
 export function identityKeyFor(m: MaterialInput): string {
   if (m.identityKey) return m.identityKey;
