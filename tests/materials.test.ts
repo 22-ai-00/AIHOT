@@ -8,7 +8,7 @@ import { tag } from "./setup.ts";
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { closeDb, sql } from "@aihot/backend/db";
-import { upsertMaterial } from "@aihot/backend/content/materials";
+import { maskTrailingCounts, upsertMaterial } from "@aihot/backend/content/materials";
 import { readPublicationDate } from "@aihot/backend/sources/dates";
 import { loadAnalyzeInput, buildMaterial } from "@aihot/backend/editorial/input";
 import { identityKeyForUrl } from "@aihot/backend/lib/url";
@@ -140,6 +140,44 @@ test("a listing's trailing live counters are no revision, its prose numbers are"
   const encoded = { ...listed, url: `https://example.com/encoded-${tag()}` };
   await upsertMaterial({ ...encoded, excerpt: "A repo. Stars: 100 Forks&#58; 20" });
   assert.equal((await upsertMaterial({ ...encoded, excerpt: "A repo. Stars: 100 Forks: 20" })).revised, false, "a label written as a reference is still that label");
+});
+
+test("maskTrailingCounts normalizes Discourse reply footers and labelled counts without touching prose numbers", () => {
+  assert.equal(maskTrailingCounts(null), undefined);
+  assert.equal(maskTrailingCounts(undefined), undefined);
+  assert.equal(maskTrailingCounts("Learn more 44 posts - 38 participants Read full topic"), "Learn more");
+  assert.equal(maskTrailingCounts("Learn more 1 post - 1 participant Read full topic"), "Learn more");
+  assert.equal(maskTrailingCounts("Learn more 1,234 posts – 567 participants"), "Learn more");
+  assert.equal(maskTrailingCounts("Repo. Stars: 12976 Forks: 2545"), "Repo. Stars: # Forks: #");
+  assert.equal(maskTrailingCounts("Claim up to 500$ in credits. 49 posts - 33 participants Read full topic"), "Claim up to 500$ in credits.");
+  assert.equal(maskTrailingCounts("The thread had 44 posts - 38 participants yesterday."), "The thread had 44 posts - 38 participants yesterday.");
+  assert.equal(maskTrailingCounts("We published 44 posts"), "We published 44 posts");
+});
+
+test("Discourse trailing post/participant counts (and transitioning to cleaned excerpts) do not trigger revisions, while prose number edits do", async () => {
+  const base = { sourceId: SOURCE, url: `https://community.openai.com/t/voyager-${tag()}/1444596`, title: "Introducing OpenAI Voyager", via: "fetch" as const };
+  // Simulate an existing DB row already carrying a dirty Discourse excerpt.
+  const { articleId } = await upsertMaterial({ ...base, excerpt: "Claim up to 500$ in API credits. 44 posts - 38 participants Read full topic" });
+  // Live reply count changes (plural, commas, without Read full topic) must not revise.
+  assert.equal((await upsertMaterial({ ...base, excerpt: "Claim up to 500$ in API credits. 45 posts - 39 participants Read full topic" })).revised, false);
+  assert.equal((await upsertMaterial({ ...base, excerpt: "Claim up to 500$ in API credits. 1,234 posts - 567 participants" })).revised, false);
+  // Once rss.ts strips the footer on subsequent fetches, the clean excerpt matches the stored dirty row with no new revision.
+  assert.equal((await upsertMaterial({ ...base, excerpt: "Claim up to 500$ in API credits." })).revised, false, "cleaned excerpt matches stored dirty excerpt");
+  assert.equal((await state(articleId)).revision, 1);
+
+  // Singular to plural transition on an existing row is also not a revision.
+  const single = { ...base, url: `https://community.openai.com/t/single-${tag()}/1444597`, title: "Handheld game" };
+  const s1 = await upsertMaterial({ ...single, excerpt: "Build a handheld game. 1 post - 1 participant Read full topic" });
+  assert.equal((await upsertMaterial({ ...single, excerpt: "Build a handheld game. 2 posts - 2 participants Read full topic" })).revised, false);
+  assert.equal((await upsertMaterial({ ...single, excerpt: "Build a handheld game." })).revised, false);
+  assert.equal((await state(s1.articleId)).revision, 1);
+
+  // Negative cases: genuine prose number changes must still trigger a revision.
+  assert.equal((await upsertMaterial({ ...base, excerpt: "Claim up to 1000$ in API credits. 46 posts - 40 participants Read full topic" })).revised, true, "prose figure edit revises even with changing Discourse footer");
+  assert.equal((await upsertMaterial({ ...base, excerpt: "Claim up to 2000$ in API credits." })).revised, true, "prose figure edit revises on clean excerpt");
+  const midProse = { ...base, url: `https://community.openai.com/t/prose-${tag()}/1444598`, title: "Forum recap" };
+  await upsertMaterial({ ...midProse, excerpt: "The thread reached 44 posts - 38 participants before closing." });
+  assert.equal((await upsertMaterial({ ...midProse, excerpt: "The thread reached 45 posts - 38 participants before closing." })).revised, true, "mid-prose stats change is a real edit");
 });
 
 test("an article linking to a tweet is stored separately from the tweet", async () => {

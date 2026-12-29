@@ -126,6 +126,20 @@ function withoutNotice(text: string, notice: RegExp): string {
   return collapseWhitespace(text.replace(notice, ""));
 }
 
+/**
+ * Discourse RSS feeds append a live topic footer to every entry's `<description>`:
+ * `<p><small>44 posts - 38 participants</small></p><p><a href="...">Read full topic</a></p>`.
+ * The counts move on every reply and are forum chrome rather than article text, so only that
+ * trailing footer goes.
+ */
+const DISCOURSE_FOOTER = /\s*\b\d[\d,]*\s+posts?\s*[-–—]\s*\d[\d,]*\s+participants?(?:\s+Read full topic)?\s*$/i;
+const DISCOURSE_STATS_BLOCK = /^\s*\d[\d,]*\s+posts?\s*[-–—]\s*\d[\d,]*\s+participants?\s*$/i;
+const DISCOURSE_LINK_BLOCK = /^\s*Read full topic\s*$/i;
+
+function withoutDiscourseFooter(text: string): string {
+  return collapseWhitespace(text.replace(DISCOURSE_FOOTER, ""));
+}
+
 const MEDIA = "img, picture, video, audio, iframe, svg";
 
 /** The notice as its own last block: dropped whole, so no half sentence or dangling link is left behind. A last block
@@ -137,6 +151,32 @@ function withoutNoticeBlock(html: string, notice: RegExp): string {
   const last = $(blocks[blocks.length - 1]!);
   if (!notice.test(last.text()) || withoutNotice(last.text(), notice) || last.is(MEDIA) || last.find(MEDIA).length) return html;
   last.remove();
+  const kept = $.html();
+  return kept.trim() ? kept : html;
+}
+
+/** Drop Discourse's trailing stats/link paragraphs when they sit alone at the end of the HTML. */
+function withoutDiscourseFooterBlock(html: string): string {
+  const $ = cheerio.load(html, null, false);
+  const nodes = $.root().contents().toArray().filter((el) => el.type === "tag" || (el.type === "text" && el.data.trim().length > 0));
+  if (nodes.length < 2) return html;
+  const lastNode = nodes[nodes.length - 1]!;
+  if (lastNode.type !== "tag") return html;
+  const last = $(lastNode);
+  if (last.is(MEDIA) || last.find(MEDIA).length) return html;
+  if (DISCOURSE_LINK_BLOCK.test(last.text())) {
+    if (nodes.length < 3) return html;
+    const prevNode = nodes[nodes.length - 2]!;
+    if (prevNode.type !== "tag") return html;
+    const prev = $(prevNode);
+    if (!DISCOURSE_STATS_BLOCK.test(prev.text()) || prev.is(MEDIA) || prev.find(MEDIA).length) return html;
+    prev.remove();
+    last.remove();
+  } else if (DISCOURSE_FOOTER.test(last.text()) && !withoutDiscourseFooter(last.text())) {
+    last.remove();
+  } else {
+    return html;
+  }
   const kept = $.html();
   return kept.trim() ? kept : html;
 }
@@ -158,11 +198,21 @@ function feedText(title: string, bodyHtml: string | null, summaryText: string | 
   const rawText = bodyHtml ? collapseWhitespace(plainBody ?? stripTags(bodyHtml)) : null;
   const teaser = !!rawText && readsWhole(source) && isTeaser(rawText);
   const notice = closingNotice(title);
-  const html = bodyHtml ? withoutNoticeBlock(bodyHtml, notice) : null;
-  // Each text is cleaned once, from what the feed shipped: text read from html that already lost its notice block is
-  // not cleaned again, so the story's own last sentence cannot pass for a second notice.
-  const bodyText = rawText === null ? null : plainBody === null && html !== bodyHtml ? collapseWhitespace(stripTags(html!)) : withoutNotice(rawText, notice);
-  const summary = summaryText === null ? null : withoutNotice(collapseWhitespace(summaryText), notice) || null;
+  const withoutDiscourseHtml = bodyHtml ? withoutDiscourseFooterBlock(bodyHtml) : null;
+  const html = withoutDiscourseHtml ? withoutNoticeBlock(withoutDiscourseHtml, notice) : null;
+  // Each text is cleaned once, from what the feed shipped: text read from html that already lost its footer/notice
+  // block is not cleaned again, so the story's own last sentence cannot pass for a second trailer.
+  let bodyText: string | null = null;
+  if (rawText !== null) {
+    if (plainBody === null && html !== bodyHtml) {
+      bodyText = collapseWhitespace(stripTags(html!));
+      if (withoutDiscourseHtml === bodyHtml) bodyText = withoutDiscourseFooter(bodyText);
+      if (html === withoutDiscourseHtml) bodyText = withoutNotice(bodyText, notice);
+    } else {
+      bodyText = withoutNotice(withoutDiscourseFooter(rawText), notice);
+    }
+  }
+  const summary = summaryText === null ? null : withoutNotice(withoutDiscourseFooter(collapseWhitespace(summaryText)), notice) || null;
   // A feed that ships nothing but the notice leaves no teaser text to stand in, so there is no excerpt either.
   const excerpt = summary !== null ? summary.slice(0, 2000) : teaser ? bodyText || null : null;
   return !source.config.detail?.bodyUrlSuffix && bodyText && (bodyText.length > 280 || source.config.summaryIsBody === true) && !teaser
